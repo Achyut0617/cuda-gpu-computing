@@ -1,0 +1,8 @@
+[submodule "forks/cuda-quantum"]
+	path = forks/cuda-quantum
+	url = https://github.com/Achyut0617/cuda-quantum.git
+	branch = main
+[submodule "forks/colibri"]
+	path = forks/colibri
+	url = https://github.com/Achyut0617/colibri.git
+	branch = main
