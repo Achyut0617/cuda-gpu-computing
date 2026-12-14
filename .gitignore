@@ -1,0 +1,7 @@
+# CUDA build output
+*.o
+signal_processor
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
