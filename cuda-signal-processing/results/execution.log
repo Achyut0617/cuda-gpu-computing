@@ -1,0 +1,21 @@
+Processed 50 files
+Processed 100 files
+Processed 150 files
+Processed 200 files
+Processed 250 files
+Processed 300 files
+Processed 350 files
+Processed 400 files
+Processed 450 files
+Processed 500 files
+
+========================================
+CUDA SIGNAL PROCESSING
+========================================
+Files processed: 500
+Total samples: 5000000
+Window size: 5
+CUDA threads/block: 256
+Total GPU kernel time: 7.6872 ms
+Total execution time: 6.08439 seconds
+========================================
