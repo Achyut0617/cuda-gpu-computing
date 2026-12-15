@@ -11,6 +11,7 @@ Each project is a standalone folder, merged here with its full commit history.
 | Folder | Project | What it shows | Stack | Original repo |
 |---|---|---|---|---|
 | [`cuda-signal-processing/`](cuda-signal-processing) | GPU moving-average filter over 500 signals × 10,000 samples (5 M samples) | One thread per sample, 256-thread blocks, one host→device and one device→host copy for the whole batch, CUDA error checks, before/after output | CUDA C++, C++17, nvcc, Make | [cuda-signal-processing](https://github.com/Achyut0617/cuda-signal-processing) |
+| [`cuda-kernel-benchmarks/`](cuda-kernel-benchmarks) | Reduction, matrix multiply (fp32 and INT8 `dp4a`) and softmax, each written 2–3 ways and benchmarked | Warp shuffles, shared-memory tiling, bank-conflict padding, INT8 quantized matmul, online softmax, CPU-checked results | CUDA C++, C++17, nvcc, Make | — |
 
 ## Open-source GPU codebases I study
 
@@ -37,8 +38,8 @@ git submodule update --init --depth 1 third_party/cuda-quantum  # large: shallow
 
 Next CUDA projects, one folder each:
 
-- Reductions and prefix sums: shared memory, warp shuffles, bank conflicts
-- Tiled matrix multiplication, profiled with Nsight Compute
+- Prefix sums (scan) and histograms
+- Matmul vs cuBLAS, profiled with Nsight Compute; tensor-core matmul with WMMA
 - Image convolution with constant and texture memory
 - Streams and asynchronous copies to overlap transfer and compute
 - A custom CUDA kernel called from PyTorch

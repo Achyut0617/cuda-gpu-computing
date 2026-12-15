@@ -1,0 +1,29 @@
+# Compiles every CUDA project on each push. GitHub's runners have no GPU,
+# so this checks the code builds cleanly; benchmarks run on real hardware.
+name: CUDA compile check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [sm_75, sm_86, sm_89]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install nvcc (CUDA 13, from NVIDIA's pip wheels)
+        run: |
+          pip install nvidia-cuda-nvcc nvidia-cuda-runtime nvidia-cuda-cccl
+          echo "CUDA_HOME=$(python -c 'import glob, site; print([p for s in site.getsitepackages() for p in glob.glob(s + "/nvidia/cu13")][0])')" >> "$GITHUB_ENV"
+      - name: Build cuda-kernel-benchmarks
+        working-directory: cuda-kernel-benchmarks
+        run: |
+          make ARCH=${{ matrix.arch }} \
+            NVCC="$CUDA_HOME/bin/nvcc -I$CUDA_HOME/include -L$CUDA_HOME/lib" \
+            FLAGS="-O3 -std=c++17 -arch=${{ matrix.arch }} -lineinfo -Iinclude -Werror all-warnings"
