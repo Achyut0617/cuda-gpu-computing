@@ -9,6 +9,10 @@
 //   hillis-steele  log2(B) steps, each adding the value `offset` places back.
 //                  Simple, but O(B log B) additions; double-buffered so no
 //                  thread reads a value another thread is overwriting.
+//   blelloch       work-efficient: an up-sweep builds a sum tree in place, a
+//                  down-sweep turns it into an exclusive scan. O(B) additions,
+//                  2 log2(B) steps; each of 256 threads handles 2 of the 512
+//                  elements in the chunk.
 //
 // Integers are used so the result must match the CPU exactly.
 #include <numeric>
@@ -32,6 +36,49 @@ __global__ void scan_block_hillis_steele(const int* in, int* out, int* block_sum
     }
     if (i < n) out[i] = buf[cur][t];
     if (t == kHsBlock - 1) block_sums[blockIdx.x] = buf[cur][t];
+}
+
+constexpr int kBlThreads = 256, kBlChunk = 2 * kBlThreads;
+
+__global__ void scan_block_blelloch(const int* in, int* out, int* block_sums, int n) {
+    __shared__ int s[kBlChunk];
+    __shared__ int total;
+    const int t = threadIdx.x;
+    const int base = blockIdx.x * kBlChunk;
+    const int x0 = (base + t < n) ? in[base + t] : 0;
+    const int x1 = (base + t + kBlThreads < n) ? in[base + t + kBlThreads] : 0;
+    s[t] = x0;
+    s[t + kBlThreads] = x1;
+
+    // Up-sweep: after this, s[kBlChunk - 1] holds the chunk total.
+    int offset = 1;
+    for (int d = kBlChunk / 2; d > 0; d >>= 1) {
+        __syncthreads();
+        if (t < d) {
+            const int ai = offset * (2 * t + 1) - 1, bi = offset * (2 * t + 2) - 1;
+            s[bi] += s[ai];
+        }
+        offset *= 2;
+    }
+    if (t == 0) { total = s[kBlChunk - 1]; s[kBlChunk - 1] = 0; }
+
+    // Down-sweep: pass prefixes back down the tree (exclusive scan).
+    for (int d = 1; d < kBlChunk; d *= 2) {
+        offset >>= 1;
+        __syncthreads();
+        if (t < d) {
+            const int ai = offset * (2 * t + 1) - 1, bi = offset * (2 * t + 2) - 1;
+            const int tmp = s[ai];
+            s[ai] = s[bi];
+            s[bi] += tmp;
+        }
+    }
+    __syncthreads();
+
+    // Exclusive + own value = inclusive.
+    if (base + t < n) out[base + t] = s[t] + x0;
+    if (base + t + kBlThreads < n) out[base + t + kBlThreads] = s[t + kBlThreads] + x1;
+    if (t == 0) block_sums[blockIdx.x] = total;
 }
 
 // Step 3: element i adds the scanned totals of the chunks before its own.
@@ -108,6 +155,7 @@ int main(int argc, char** argv) {
 
     const Variant variants[] = {
         {"hillis-steele (256/block)", scan_block_hillis_steele, kHsBlock, kHsBlock},
+        {"blelloch (512/block)", scan_block_blelloch, kBlThreads, kBlChunk},
     };
 
     // Ideal traffic: read the input once and write the output once.
