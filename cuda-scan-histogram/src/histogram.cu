@@ -10,8 +10,11 @@
 //                    then adds them to the global histogram once: 256 global
 //                    atomics per block instead of one per byte. Threads read 4
 //                    bytes at a time as one 32-bit word.
+//   cub              cub::DeviceHistogram::HistogramEven, the library baseline.
 //
 // Counts are integers, so the result must match the CPU exactly.
+#include <cub/device/device_histogram.cuh>
+
 #include "common.cuh"
 
 constexpr int kBins = 256;
@@ -90,6 +93,22 @@ int main(int argc, char** argv) {
             all_ok &= ok;
             print_row(v.name, ms, n / ms / 1e6, "GB/s", ok);
         }
+
+        // 257 level boundaries 0, 1, ..., 256 give one bin per byte value.
+        size_t temp_bytes = 0;
+        CUDA_CHECK(cub::DeviceHistogram::HistogramEven(nullptr, temp_bytes, d_data, d_hist,
+                                                       kBins + 1, 0, kBins, n));
+        void* d_temp = nullptr;
+        CUDA_CHECK(cudaMalloc(&d_temp, temp_bytes));
+        float ms = time_ms([&] {
+            CUDA_CHECK(cub::DeviceHistogram::HistogramEven(d_temp, temp_bytes, d_data, d_hist,
+                                                           kBins + 1, 0, kBins, n));
+        });
+        CUDA_CHECK(cudaMemcpy(got.data(), d_hist, kBins * sizeof(unsigned), cudaMemcpyDeviceToHost));
+        bool ok = (got == ref);
+        all_ok &= ok;
+        print_row("cub::DeviceHistogram", ms, n / ms / 1e6, "GB/s", ok);
+        CUDA_CHECK(cudaFree(d_temp));
     }
 
     CUDA_CHECK(cudaFree(d_data));
