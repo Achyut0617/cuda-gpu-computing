@@ -1,15 +1,22 @@
-CXX = nvcc
-CXXFLAGS = -std=c++17
+# Build:  make            (defaults to sm_86, e.g. RTX 2050 / 30-series)
+#         make ARCH=sm_89 (40-series)   make ARCH=sm_75 (20-series, GTX 16xx)
+# Run:    make run        (filters every CSV in data/input with window 5)
+NVCC   ?= nvcc
+ARCH   ?= sm_86
+FLAGS  ?= -O3 -std=c++17 -arch=$(ARCH) -lineinfo
+TARGET := signal_processor
+SRC    := src/main.cu src/signal_processor.cu
+HDR    := src/signal_processor.cuh
 
-TARGET = signal_processor
+all: $(TARGET)
 
-SRC = src/main.cu src/signal_processor.cu
+$(TARGET): $(SRC) $(HDR)
+	$(NVCC) $(FLAGS) $(SRC) -o $@
 
-all:
-	$(CXX) $(CXXFLAGS) $(SRC) -o $(TARGET)
+run: $(TARGET)
+	./$(TARGET) data/input data/output 5
 
 clean:
 	rm -f $(TARGET)
 
-run:
-	./$(TARGET) data/input data/output 5
+.PHONY: all run clean
