@@ -12,11 +12,18 @@ and the application processes 500 signals, resulting in 5,000,000 samples.
 
 The moving-average operation is implemented as a CUDA kernel.
 
-Each CUDA thread processes one signal sample. Threads are organized into
-blocks of 256 threads.
+All signals are read first and packed back to back into one array, with an
+offsets array marking where each signal starts. The whole batch goes to the
+GPU in one host-to-device copy and comes back in one device-to-host copy,
+instead of a copy pair per file.
 
-For every sample, the kernel calculates the average of neighboring samples
-within the specified window.
+Each CUDA thread processes one sample of the batch. Threads are organized
+into blocks of 256 threads. A thread finds which signal its sample belongs to
+with a binary search over the offsets, then averages the neighbouring samples
+inside the window, clipped so it never crosses into the next signal.
+
+Every output is checked against a CPU implementation of the same filter, and
+the program exits with status 1 if they differ.
 
 ## Dataset
 
@@ -34,9 +41,16 @@ The signals consist of multiple sinusoidal components and Gaussian noise.
 ```text
 cuda-signal-processing/
 ├── src/
-│   ├── main.cu
-│   ├── signal_processor.cu
-│   └── signal_processor.cuh
+│   ├── main.cu              reads, packs, checks and writes the signals
+│   ├── signal_processor.cu  GPU batch: copies, kernel, timing
+│   ├── signal_processor.cuh
+│   ├── batch_window.h       per-sample window code (GPU and host)
+│   ├── signal_reference.h   CPU reference filter
+│   └── csv_io.h             CSV reading and writing
+├── tests/
+│   └── test_host.cpp        host unit tests (no GPU needed)
+├── tools/
+│   └── generate_signals.py  seeded dataset generator
 ├── data/
 │   ├── input/
 │   └── output/
@@ -70,7 +84,19 @@ make
 Or:
 
 ```bash
-nvcc -std=c++17 src/main.cu src/signal_processor.cu -o signal_processor
+nvcc -O3 -std=c++17 -arch=sm_86 src/main.cu src/signal_processor.cu -o signal_processor
+```
+
+Set `ARCH` to your GPU generation (`make ARCH=sm_75` for RTX 20 / GTX 16,
+`sm_89` for RTX 40).
+
+## Test
+
+The CSV reader/writer, the CPU reference filter and the per-sample batch
+logic that the kernel runs are unit-tested on the host:
+
+```bash
+make test
 ```
 
 ## Run
@@ -82,6 +108,9 @@ nvcc -std=c++17 src/main.cu src/signal_processor.cu -o signal_processor
 The final argument specifies the moving-average window size.
 
 ## Example Result
+
+From the first version, which copied each file to the GPU separately; the
+batched version also prints the copy times on their own.
 
 ```text
 ========================================
