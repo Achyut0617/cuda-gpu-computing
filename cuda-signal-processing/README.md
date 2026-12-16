@@ -47,6 +47,14 @@ cuda-signal-processing/
 └── README.md
 ```
 
+## Generate the data
+
+The dataset is not stored in git. Create it (standard-library Python, fixed seed):
+
+```bash
+python3 tools/generate_signals.py   # 500 signals x 10,000 samples -> data/input
+```
+
 ## Requirements
 
 - NVIDIA GPU
