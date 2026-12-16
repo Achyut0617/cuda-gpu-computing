@@ -1,4 +1,4 @@
-// C = A x B for square matrices (default 1024), four kernels:
+// C = A x B for square matrices (default 1024), five kernels:
 //
 //   fp32 naive   one thread per C element, every operand read from global
 //                memory: each A and B value is loaded N times.
@@ -15,6 +15,14 @@
 //
 // fp32 results are checked against a CPU reference (relative error), int8
 // results must match the CPU exactly.
+//
+//   fp16 wmma    tensor cores through the WMMA API (sm_70+): fp16 inputs,
+//                fp32 accumulation. Each warp owns one 16x16 tile of C and
+//                issues one mma_sync per 16-wide step of K. Checked against a
+//                CPU product of the same fp16-rounded inputs.
+#include <cuda_fp16.h>
+#include <mma.h>
+
 #include "common.cuh"
 
 constexpr int kTile = 32;
@@ -125,6 +133,34 @@ __global__ void matmul_int8_dp4a(const int* A, const int* Bt, int* C, int n) {
     if (row < n && col < n) C[row * n + col] = acc;
 }
 
+// Tensor-core matmul: one warp per 16x16 C tile. Blocks are 4 warps wide and
+// 4 tall (128 x 4 threads), so a block covers a 64x64 tile of C. All threads
+// of a warp share threadIdx.y, so every check below is warp-uniform, as WMMA
+// requires. n must be a multiple of 16.
+constexpr int kWmma = 16;
+
+__global__ void matmul_wmma(const half* A, const half* B, float* C, int n) {
+    using namespace nvcuda;
+    const int tile_row = blockIdx.y * blockDim.y + threadIdx.y;
+    const int tile_col = (blockIdx.x * blockDim.x + threadIdx.x) / warpSize;
+    if (tile_row * kWmma >= n || tile_col * kWmma >= n) return;
+
+    wmma::fragment<wmma::matrix_a, kWmma, kWmma, kWmma, half, wmma::row_major> a;
+    wmma::fragment<wmma::matrix_b, kWmma, kWmma, kWmma, half, wmma::row_major> b;
+    wmma::fragment<wmma::accumulator, kWmma, kWmma, kWmma, float> acc;
+    wmma::fill_fragment(acc, 0.f);
+
+    const half* a_row = A + static_cast<size_t>(tile_row) * kWmma * n;
+    const half* b_col = B + static_cast<size_t>(tile_col) * kWmma;
+    for (int k = 0; k < n; k += kWmma) {
+        wmma::load_matrix_sync(a, a_row + k, n);
+        wmma::load_matrix_sync(b, b_col + static_cast<size_t>(k) * n, n);
+        wmma::mma_sync(acc, a, b, acc);
+    }
+    float* c_tile = C + static_cast<size_t>(tile_row) * kWmma * n + tile_col * kWmma;
+    wmma::store_matrix_sync(c_tile, acc, n, wmma::mem_row_major);
+}
+
 int main(int argc, char** argv) {
     const int n = (argc > 1) ? std::atoi(argv[1]) : 1024;
     if (n % 4 != 0) { std::fprintf(stderr, "n must be a multiple of 4\n"); return 2; }
@@ -175,6 +211,42 @@ int main(int argc, char** argv) {
     dim3 rb_block(kBN / kTN, kBM / kTM), rb_grid((n + kBN - 1) / kBN, (n + kBM - 1) / kBM);
     ms = time_ms([&] { matmul_regblock<<<rb_grid, rb_block>>>(dA, dB, dC, n); }, 10);
     check_fp32("fp32 register-blocked 4x4", ms);
+
+    // ---------- fp16 tensor cores ----------
+    if (n % kWmma == 0) {
+        std::vector<half> A16(nn), B16(nn);
+        std::vector<float> Ar(nn), Br(nn), ref16(nn, 0.f);
+        for (size_t i = 0; i < nn; ++i) {
+            A16[i] = __float2half(A[i]); Ar[i] = __half2float(A16[i]);
+            B16[i] = __float2half(B[i]); Br[i] = __half2float(B16[i]);
+        }
+        // Products of fp16 values are exact in fp32, so the reference only
+        // differs from the GPU in the order of the fp32 additions.
+        for (int i = 0; i < n; ++i)
+            for (int k = 0; k < n; ++k) {
+                float a = Ar[i * n + k];
+                for (int j = 0; j < n; ++j) ref16[i * n + j] += a * Br[k * n + j];
+            }
+        half *dA16, *dB16;
+        CUDA_CHECK(cudaMalloc(&dA16, nn * sizeof(half)));
+        CUDA_CHECK(cudaMalloc(&dB16, nn * sizeof(half)));
+        CUDA_CHECK(cudaMemcpy(dA16, A16.data(), nn * sizeof(half), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dB16, B16.data(), nn * sizeof(half), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemset(dC, 0, nn * sizeof(float)));
+
+        const int tiles = n / kWmma;
+        dim3 wb(4 * 32, 4), wg((tiles + 3) / 4, (tiles + 3) / 4);
+        ms = time_ms([&] { matmul_wmma<<<wg, wb>>>(dA16, dB16, dC, n); }, 10);
+        CUDA_CHECK(cudaMemcpy(got.data(), dC, nn * sizeof(float), cudaMemcpyDeviceToHost));
+        double err = max_rel_err(got, ref16, std::sqrt(static_cast<double>(n)));
+        bool ok = err < 1e-3;
+        all_ok &= ok;
+        print_row("fp16 tensor cores (wmma)", ms, ops / ms / 1e6, "GFLOP/s", ok);
+        CUDA_CHECK(cudaFree(dA16));
+        CUDA_CHECK(cudaFree(dB16));
+    } else {
+        std::printf("  %-28s skipped: n must be a multiple of 16\n", "fp16 tensor cores (wmma)");
+    }
 
     CUDA_CHECK(cudaFree(dA));
     CUDA_CHECK(cudaFree(dB));
