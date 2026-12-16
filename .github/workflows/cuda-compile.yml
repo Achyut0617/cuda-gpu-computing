@@ -42,3 +42,9 @@ jobs:
           make ARCH=${{ matrix.arch }} \
             NVCC="$CUDA_HOME/bin/nvcc -I$CUDA_HOME/include -L$CUDA_HOME/lib" \
             FLAGS="-O3 -std=c++17 -arch=${{ matrix.arch }} -lineinfo -Werror all-warnings"
+      - name: Build cuda-scan-histogram
+        working-directory: cuda-scan-histogram
+        run: |
+          make ARCH=${{ matrix.arch }} \
+            NVCC="$CUDA_HOME/bin/nvcc -I$CUDA_HOME/include -L$CUDA_HOME/lib" \
+            FLAGS="-O3 -std=c++17 -arch=${{ matrix.arch }} -lineinfo -Iinclude -Werror all-warnings"
