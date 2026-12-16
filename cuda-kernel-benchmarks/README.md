@@ -38,7 +38,8 @@ Each program also takes sizes: `bin/matmul 2048`, `bin/softmax 8192 1024`,
 
 ## Results
 
-Measured on: _pending — run `make run` and commit `results/`_
+Measured on: _pending — run `make run`, then `python3 tools/results_to_md.py`
+prints this table filled in from `results/`_
 
 | Kernel | Version | Time (ms) | Throughput |
 |---|---|---|---|
