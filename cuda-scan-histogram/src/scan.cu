@@ -18,8 +18,14 @@
 //                  each warp then adds the totals of the warps before it.
 //                  Shared memory holds only 8 ints, with two __syncthreads().
 //
+// cub::DeviceScan::InclusiveSum is timed last as the library baseline. It
+// scans in a single pass over memory (decoupled look-back), where the
+// three-step scheme above reads and writes the data twice.
+//
 // Integers are used so the result must match the CPU exactly.
 #include <numeric>
+
+#include <cub/device/device_scan.cuh>
 
 #include "common.cuh"
 
@@ -205,6 +211,22 @@ int main(int argc, char** argv) {
         bool ok = (got == ref);
         all_ok &= ok;
         print_row(v.name, ms, bytes / ms / 1e6, "GB/s", ok);
+    }
+
+    {
+        size_t temp_bytes = 0;
+        CUDA_CHECK(cub::DeviceScan::InclusiveSum(nullptr, temp_bytes, d_in, d_out, n));
+        void* d_temp = nullptr;
+        CUDA_CHECK(cudaMalloc(&d_temp, temp_bytes));
+        CUDA_CHECK(cudaMemset(d_out, 0, n * sizeof(int)));
+        float ms = time_ms([&] {
+            CUDA_CHECK(cub::DeviceScan::InclusiveSum(d_temp, temp_bytes, d_in, d_out, n));
+        });
+        CUDA_CHECK(cudaMemcpy(got.data(), d_out, n * sizeof(int), cudaMemcpyDeviceToHost));
+        bool ok = (got == ref);
+        all_ok &= ok;
+        print_row("cub::DeviceScan", ms, bytes / ms / 1e6, "GB/s", ok);
+        CUDA_CHECK(cudaFree(d_temp));
     }
 
     CUDA_CHECK(cudaFree(d_in));
