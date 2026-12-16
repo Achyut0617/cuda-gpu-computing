@@ -1,9 +1,13 @@
-// C = A x B for square matrices (default 1024), three kernels:
+// C = A x B for square matrices (default 1024), four kernels:
 //
 //   fp32 naive   one thread per C element, every operand read from global
 //                memory: each A and B value is loaded N times.
 //   fp32 tiled   the block stages 32x32 tiles of A and B in shared memory, so
 //                each global value is loaded N/32 times instead of N.
+//   fp32 4x4     register blocking: a block computes a 64x64 tile of C and
+//                each thread a 4x4 piece of it, held in registers. Every
+//                value read from shared memory is used 4 times, so shared
+//                memory traffic drops 4x against the tiled kernel.
 //   int8 dp4a    the quantized-inference case: int8 inputs, int32 output.
 //                __dp4a multiplies four int8 pairs and adds them in one
 //                instruction. B is stored transposed so both operands are
@@ -40,6 +44,59 @@ __global__ void matmul_tiled(const float* A, const float* B, float* C, int n) {
         __syncthreads();
     }
     if (row < n && col < n) C[row * n + col] = acc;
+}
+
+// Register-blocked fp32: 64x64 C tile per block, 16x16 threads, each thread
+// a 4x4 sub-tile. K is walked 16 at a time. The A tile is stored transposed
+// (As[k][row]) so a thread's four A values for one k sit next to each other.
+constexpr int kBM = 64, kBN = 64, kBK = 16, kTM = 4, kTN = 4;
+constexpr int kRegThreads = (kBM / kTM) * (kBN / kTN);  // 256
+
+__global__ void matmul_regblock(const float* A, const float* B, float* C, int n) {
+    __shared__ float As[kBK][kBM + 4];  // +4 spreads the transposed stores over banks
+    __shared__ float Bs[kBK][kBN];
+    const int tx = threadIdx.x, ty = threadIdx.y;  // 16 x 16
+    const int tid = ty * blockDim.x + tx;
+    const int row0 = blockIdx.y * kBM, col0 = blockIdx.x * kBN;
+
+    float acc[kTM][kTN] = {};
+    for (int t = 0; t < n; t += kBK) {
+        // 64x16 A values and 16x64 B values, 4 of each per thread. Consecutive
+        // threads read consecutive addresses in global memory.
+        for (int l = tid; l < kBM * kBK; l += kRegThreads) {
+            int r = l / kBK, k = l % kBK;
+            int gr = row0 + r, gk = t + k;
+            As[k][r] = (gr < n && gk < n) ? A[static_cast<size_t>(gr) * n + gk] : 0.f;
+        }
+        for (int l = tid; l < kBK * kBN; l += kRegThreads) {
+            int k = l / kBN, c = l % kBN;
+            int gk = t + k, gc = col0 + c;
+            Bs[k][c] = (gk < n && gc < n) ? B[static_cast<size_t>(gk) * n + gc] : 0.f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int k = 0; k < kBK; ++k) {
+            float a[kTM], b[kTN];
+#pragma unroll
+            for (int i = 0; i < kTM; ++i) a[i] = As[k][ty * kTM + i];
+#pragma unroll
+            for (int j = 0; j < kTN; ++j) b[j] = Bs[k][tx * kTN + j];
+#pragma unroll
+            for (int i = 0; i < kTM; ++i)
+#pragma unroll
+                for (int j = 0; j < kTN; ++j) acc[i][j] += a[i] * b[j];
+        }
+        __syncthreads();
+    }
+#pragma unroll
+    for (int i = 0; i < kTM; ++i) {
+        int r = row0 + ty * kTM + i;
+#pragma unroll
+        for (int j = 0; j < kTN; ++j) {
+            int c = col0 + tx * kTN + j;
+            if (r < n && c < n) C[static_cast<size_t>(r) * n + c] = acc[i][j];
+        }
+    }
 }
 
 // A: n x n int8, row-major. Bt: B transposed, n x n int8, row-major.
@@ -113,6 +170,11 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaMemset(dC, 0, nn * sizeof(float)));
     ms = time_ms([&] { matmul_tiled<<<grid, block>>>(dA, dB, dC, n); }, 10);
     check_fp32("fp32 shared-memory tiled", ms);
+
+    CUDA_CHECK(cudaMemset(dC, 0, nn * sizeof(float)));
+    dim3 rb_block(kBN / kTN, kBM / kTM), rb_grid((n + kBN - 1) / kBN, (n + kBM - 1) / kBM);
+    ms = time_ms([&] { matmul_regblock<<<rb_grid, rb_block>>>(dA, dB, dC, n); }, 10);
+    check_fp32("fp32 register-blocked 4x4", ms);
 
     CUDA_CHECK(cudaFree(dA));
     CUDA_CHECK(cudaFree(dB));
