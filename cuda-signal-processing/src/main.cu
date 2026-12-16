@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "signal_processor.cuh"
+#include "signal_reference.h"
 
 namespace fs = std::filesystem;
 
@@ -80,6 +81,7 @@ int main(int argc, char* argv[]) {
   int processed_files = 0;
   long long total_samples = 0;
   double total_gpu_time = 0.0;
+  double max_diff = 0.0;
 
   auto start_time = std::chrono::high_resolution_clock::now();
 
@@ -110,6 +112,11 @@ int main(int argc, char* argv[]) {
         window_size);
 
     total_gpu_time += gpu_time;
+
+    // Same filter on the CPU; float sums in a different order can differ in
+    // the last bits, so allow a small tolerance.
+    const double diff = MaxAbsDiff(output, MovingAverageCpu(input, window_size));
+    if (diff > max_diff) max_diff = diff;
 
     std::string output_file =
         output_dir + "/" +
@@ -150,7 +157,12 @@ int main(int argc, char* argv[]) {
             << total_gpu_time << " ms\n";
   std::cout << "Total execution time: "
             << total_time << " seconds\n";
+  std::cout << "Max |GPU - CPU|: "
+            << max_diff << "\n";
+  const bool ok = max_diff < 1e-5;
+  std::cout << "CPU check: "
+            << (ok ? "PASS" : "FAIL") << "\n";
   std::cout << "========================================\n";
 
-  return 0;
+  return ok ? 0 : 1;
 }

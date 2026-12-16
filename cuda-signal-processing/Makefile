@@ -6,7 +6,7 @@ ARCH   ?= sm_86
 FLAGS  ?= -O3 -std=c++17 -arch=$(ARCH) -lineinfo
 TARGET := signal_processor
 SRC    := src/main.cu src/signal_processor.cu
-HDR    := src/signal_processor.cuh
+HDR    := src/signal_processor.cuh src/signal_reference.h
 
 all: $(TARGET)
 
