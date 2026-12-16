@@ -4,7 +4,7 @@
 NVCC  ?= nvcc
 ARCH  ?= sm_86
 FLAGS ?= -O3 -std=c++17 -arch=$(ARCH) -lineinfo -Iinclude
-BINS  := scan
+BINS  := scan histogram
 
 all: $(addprefix bin/,$(BINS))
 
