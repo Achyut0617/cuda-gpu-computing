@@ -13,6 +13,10 @@
 //                  down-sweep turns it into an exclusive scan. O(B) additions,
 //                  2 log2(B) steps; each of 256 threads handles 2 of the 512
 //                  elements in the chunk.
+//   warp-shuffle   each warp scans its 32 values in registers with
+//                  __shfl_up_sync; the 8 warp totals are scanned by warp 0;
+//                  each warp then adds the totals of the warps before it.
+//                  Shared memory holds only 8 ints, with two __syncthreads().
 //
 // Integers are used so the result must match the CPU exactly.
 #include <numeric>
@@ -79,6 +83,37 @@ __global__ void scan_block_blelloch(const int* in, int* out, int* block_sums, in
     if (base + t < n) out[base + t] = s[t] + x0;
     if (base + t + kBlThreads < n) out[base + t + kBlThreads] = s[t + kBlThreads] + x1;
     if (t == 0) block_sums[blockIdx.x] = total;
+}
+
+constexpr int kWsBlock = 256, kWarps = kWsBlock / 32;
+
+__device__ __forceinline__ int warp_inclusive_scan(int v, int lane) {
+#pragma unroll
+    for (int offset = 1; offset < 32; offset *= 2) {
+        const int up = __shfl_up_sync(0xffffffffu, v, offset);
+        if (lane >= offset) v += up;
+    }
+    return v;
+}
+
+__global__ void scan_block_warp_shuffle(const int* in, int* out, int* block_sums, int n) {
+    __shared__ int warp_totals[kWarps];
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int i = blockIdx.x * kWsBlock + t;
+    // Every thread takes part (padding with 0), so the full-mask shuffles
+    // are valid in the last, partly filled block too.
+    int v = warp_inclusive_scan((i < n) ? in[i] : 0, lane);
+    if (lane == 31) warp_totals[warp] = v;
+    __syncthreads();
+    if (warp == 0) {
+        int w = (lane < kWarps) ? warp_totals[lane] : 0;
+        w = warp_inclusive_scan(w, lane);
+        if (lane < kWarps) warp_totals[lane] = w;
+    }
+    __syncthreads();
+    if (warp > 0) v += warp_totals[warp - 1];
+    if (i < n) out[i] = v;
+    if (t == kWsBlock - 1) block_sums[blockIdx.x] = v;
 }
 
 // Step 3: element i adds the scanned totals of the chunks before its own.
@@ -156,6 +191,7 @@ int main(int argc, char** argv) {
     const Variant variants[] = {
         {"hillis-steele (256/block)", scan_block_hillis_steele, kHsBlock, kHsBlock},
         {"blelloch (512/block)", scan_block_blelloch, kBlThreads, kBlChunk},
+        {"warp shuffle (256/block)", scan_block_warp_shuffle, kWsBlock, kWsBlock},
     };
 
     // Ideal traffic: read the input once and write the output once.
