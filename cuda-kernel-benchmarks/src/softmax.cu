@@ -7,6 +7,11 @@
 //   fused    one block per row. Threads stride across the row together
 //            (coalesced), and the max and sum are found in a single pass with
 //            the "online softmax" update, then combined with warp shuffles.
+//   warp     one warp per row, 8 rows per block. The (max, sum) pairs are
+//            combined with __shfl_xor_sync, which leaves the result in every
+//            lane, so no shared memory or __syncthreads() is needed. Best
+//            when rows are short (a few thousand columns or fewer), where a
+//            whole block per row leaves most threads idle.
 //
 // Checked against a CPU softmax in double precision.
 #include <cfloat>
@@ -68,6 +73,27 @@ __global__ void softmax_fused(const float* x, float* y, int rows, int cols) {
         out[c] = __expf(in[c] - row_max) * inv_sum;
 }
 
+constexpr int kWarpsPerBlock = 8;
+
+__global__ void softmax_warp(const float* x, float* y, int rows, int cols) {
+    const int lane = threadIdx.x & 31;
+    const int r = blockIdx.x * kWarpsPerBlock + (threadIdx.x >> 5);
+    if (r >= rows) return;  // whole warp leaves together
+    const float* in = x + static_cast<size_t>(r) * cols;
+    float* out = y + static_cast<size_t>(r) * cols;
+
+    float m = -FLT_MAX, s = 0.f;
+    for (int c = lane; c < cols; c += 32) merge(m, s, in[c], 1.f);
+    // Butterfly: after 5 steps every lane holds the row's max and sum.
+    for (int mask = 16; mask > 0; mask >>= 1) {
+        float m2 = __shfl_xor_sync(0xffffffffu, m, mask);
+        float s2 = __shfl_xor_sync(0xffffffffu, s, mask);
+        merge(m, s, m2, s2);
+    }
+    const float inv_sum = 1.f / s;
+    for (int c = lane; c < cols; c += 32) out[c] = __expf(in[c] - m) * inv_sum;
+}
+
 int main(int argc, char** argv) {
     const int rows = (argc > 1) ? std::atoi(argv[1]) : 4096;
     const int cols = (argc > 2) ? std::atoi(argv[2]) : 4096;
@@ -113,6 +139,11 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaMemset(dy, 0, total * sizeof(float)));
     ms = time_ms([&] { softmax_fused<<<rows, kSoftmaxBlock>>>(dx, dy, rows, cols); });
     check("fused online (block per row)", ms);
+
+    CUDA_CHECK(cudaMemset(dy, 0, total * sizeof(float)));
+    const int warp_blocks = (rows + kWarpsPerBlock - 1) / kWarpsPerBlock;
+    ms = time_ms([&] { softmax_warp<<<warp_blocks, kWarpsPerBlock * 32>>>(dx, dy, rows, cols); });
+    check("online (warp per row)", ms);
 
     CUDA_CHECK(cudaFree(dx));
     CUDA_CHECK(cudaFree(dy));
