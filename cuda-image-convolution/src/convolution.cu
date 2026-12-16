@@ -7,6 +7,9 @@
 //   constant   the filter lives in __constant__ memory. All threads of a warp
 //              read the same filter weight at the same time, which the
 //              constant cache serves as one broadcast.
+//   tiled      a 16x16 block first copies its (16+2R)^2 input tile, halo
+//              included, into shared memory, so each input pixel is read
+//              from global memory about once instead of (2R+1)^2 times.
 //
 // Checked against a CPU convolution that adds in the same order.
 #include "common.cuh"
@@ -43,6 +46,33 @@ __global__ void conv_constant(const float* img, float* out, int w, int h, int r)
         for (int dx = -r; dx <= r; ++dx)
             acc += c_filter[(dy + r) * k + dx + r] *
                    img[clampi(y + dy, 0, h - 1) * w + clampi(x + dx, 0, w - 1)];
+    out[y * w + x] = acc;
+}
+
+constexpr int kTile = 16;
+constexpr int kMaxSide = kTile + 2 * kMaxRadius;
+
+__global__ void conv_tiled(const float* img, float* out, int w, int h, int r) {
+    __shared__ float tile[kMaxSide][kMaxSide + 1];  // +1 against bank conflicts
+    const int side = kTile + 2 * r;
+    const int x0 = blockIdx.x * kTile - r, y0 = blockIdx.y * kTile - r;
+    const int tid = threadIdx.y * kTile + threadIdx.x;
+
+    // 256 threads load side*side pixels (484 for R = 3), clamping at edges.
+    for (int l = tid; l < side * side; l += kTile * kTile) {
+        const int ty = l / side, tx = l % side;
+        tile[ty][tx] = img[clampi(y0 + ty, 0, h - 1) * w + clampi(x0 + tx, 0, w - 1)];
+    }
+    __syncthreads();
+
+    const int x = blockIdx.x * kTile + threadIdx.x;
+    const int y = blockIdx.y * kTile + threadIdx.y;
+    if (x >= w || y >= h) return;
+    const int k = 2 * r + 1;
+    float acc = 0.f;
+    for (int dy = 0; dy < k; ++dy)
+        for (int dx = 0; dx < k; ++dx)
+            acc += c_filter[dy * k + dx] * tile[threadIdx.y + dy][threadIdx.x + dx];
     out[y * w + x] = acc;
 }
 
@@ -117,7 +147,7 @@ int main(int argc, char** argv) {
         print_row(name, ms, bytes / ms / 1e6, "GB/s", ok);
     };
 
-    dim3 block(16, 16), grid((w + 15) / 16, (h + 15) / 16);
+    dim3 block(kTile, kTile), grid((w + kTile - 1) / kTile, (h + kTile - 1) / kTile);
     CUDA_CHECK(cudaMemset(d_out, 0, px * sizeof(float)));
     float ms = time_ms([&] { conv_naive<<<grid, block>>>(d_img, d_out, d_filter, w, h, r); });
     check("naive (filter in global)", ms, 1e-5);
@@ -125,6 +155,10 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaMemset(d_out, 0, px * sizeof(float)));
     ms = time_ms([&] { conv_constant<<<grid, block>>>(d_img, d_out, w, h, r); });
     check("filter in constant memory", ms, 1e-5);
+
+    CUDA_CHECK(cudaMemset(d_out, 0, px * sizeof(float)));
+    ms = time_ms([&] { conv_tiled<<<grid, block>>>(d_img, d_out, w, h, r); });
+    check("shared-memory tile + halo", ms, 1e-5);
 
     CUDA_CHECK(cudaFree(d_img));
     CUDA_CHECK(cudaFree(d_out));
