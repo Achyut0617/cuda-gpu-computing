@@ -1,56 +1,14 @@
 #include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
 
+#include "csv_io.h"
 #include "signal_processor.cuh"
 #include "signal_reference.h"
 
 namespace fs = std::filesystem;
-
-std::vector<float> ReadCsv(const std::string& filename) {
-  std::vector<float> signal;
-  std::ifstream file(filename);
-
-  if (!file.is_open()) {
-    std::cerr << "Error: Could not open " << filename << "\n";
-    return signal;
-  }
-
-  float value;
-
-  while (file >> value) {
-    signal.push_back(value);
-
-    if (file.peek() == ',') {
-      file.ignore();
-    }
-  }
-
-  return signal;
-}
-
-void WriteCsv(const std::string& filename,
-              const std::vector<float>& signal) {
-  std::ofstream file(filename);
-
-  if (!file.is_open()) {
-    std::cerr << "Error: Could not create " << filename << "\n";
-    return;
-  }
-
-  for (size_t i = 0; i < signal.size(); ++i) {
-    file << signal[i];
-
-    if (i + 1 < signal.size()) {
-      file << ",";
-    }
-  }
-
-  file << "\n";
-}
 
 int main(int argc, char* argv[]) {
   if (argc != 4) {
