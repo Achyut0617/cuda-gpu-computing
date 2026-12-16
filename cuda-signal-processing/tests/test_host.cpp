@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "../src/batch_window.h"
 #include "../src/csv_io.h"
 #include "../src/signal_reference.h"
 
@@ -74,7 +75,35 @@ static void TestCsvRoundTripAndLayouts() {
   fs::remove_all(dir);
 }
 
+// The batched kernel must give each packed signal exactly what filtering it
+// alone gives: the window never leaks into the neighbouring signal.
+static void TestBatchedMatchesPerSignal() {
+  const std::vector<std::vector<float>> signals = {
+      {1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 7.f},
+      {100.f},
+      {-1.f, 1.f, -1.f, 1.f},
+      {9.f, 8.f, 7.f, 6.f, 5.f, 4.f, 3.f, 2.f, 1.f, 0.f}};
+  std::vector<float> packed;
+  std::vector<int> offsets = {0};
+  for (const auto& s : signals) {
+    packed.insert(packed.end(), s.begin(), s.end());
+    offsets.push_back(static_cast<int>(packed.size()));
+  }
+  const int n = static_cast<int>(signals.size());
+  for (int window : {1, 3, 5, 9, 21}) {
+    for (int s = 0; s < n; ++s) {
+      const auto ref = MovingAverageCpu(signals[s], window);
+      for (int k = 0; k < static_cast<int>(ref.size()); ++k) {
+        const int i = offsets[s] + k;
+        EXPECT(FindSignal(offsets.data(), n, i) == s);
+        EXPECT(BatchedAverage(packed.data(), offsets.data(), n, i, window / 2) == ref[k]);
+      }
+    }
+  }
+}
+
 int main() {
+  TestBatchedMatchesPerSignal();
   TestWindowOneIsIdentity();
   TestInteriorAndClippedEdges();
   TestWindowWiderThanSignal();

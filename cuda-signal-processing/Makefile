@@ -7,7 +7,7 @@ ARCH   ?= sm_86
 FLAGS  ?= -O3 -std=c++17 -arch=$(ARCH) -lineinfo
 TARGET := signal_processor
 SRC    := src/main.cu src/signal_processor.cu
-HDR    := src/signal_processor.cuh src/signal_reference.h src/csv_io.h
+HDR    := src/batch_window.h src/signal_processor.cuh src/signal_reference.h src/csv_io.h
 
 all: $(TARGET)
 
@@ -19,7 +19,7 @@ run: $(TARGET)
 
 CXX    ?= g++
 
-test: tests/test_host.cpp src/csv_io.h src/signal_reference.h
+test: tests/test_host.cpp src/batch_window.h src/csv_io.h src/signal_reference.h
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror tests/test_host.cpp -o tests/test_host
 	./tests/test_host
 

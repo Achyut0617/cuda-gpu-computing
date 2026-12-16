@@ -1,5 +1,7 @@
 #include "signal_processor.cuh"
 
+#include "batch_window.h"
+
 #include <cuda_runtime.h>
 
 #include <iostream>
@@ -19,19 +21,8 @@ namespace {
 
 constexpr int kThreadsPerBlock = 256;
 
-// Index of the signal that sample i belongs to: the largest s with
-// offsets[s] <= i. Binary search, about log2(500) = 9 steps.
-__device__ int find_signal(const int* offsets, int num_signals, int i) {
-  int lo = 0, hi = num_signals;  // offsets[lo] <= i < offsets[hi]
-  while (hi - lo > 1) {
-    int mid = (lo + hi) / 2;
-    if (offsets[mid] <= i) lo = mid; else hi = mid;
-  }
-  return lo;
-}
-
-// One thread per sample of the whole batch. The window is clipped to the
-// sample's own signal and the average is over the samples inside it.
+// One thread per sample of the whole batch; the per-sample work lives in
+// batch_window.h so the host tests run the same code.
 __global__ void moving_average_kernel(const float* input,
                                       float* output,
                                       const int* offsets,
@@ -40,14 +31,7 @@ __global__ void moving_average_kernel(const float* input,
                                       int half_window) {
   int index = blockIdx.x * blockDim.x + threadIdx.x;
   if (index >= total) return;
-
-  int s = find_signal(offsets, num_signals, index);
-  int first = max(offsets[s], index - half_window);
-  int last = min(offsets[s + 1] - 1, index + half_window);
-
-  float sum = 0.0f;
-  for (int j = first; j <= last; ++j) sum += input[j];
-  output[index] = sum / static_cast<float>(last - first + 1);
+  output[index] = BatchedAverage(input, offsets, num_signals, index, half_window);
 }
 
 float elapsed(cudaEvent_t a, cudaEvent_t b) {
