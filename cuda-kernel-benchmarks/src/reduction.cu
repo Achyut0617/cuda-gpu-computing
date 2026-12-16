@@ -7,10 +7,15 @@
 //   v3  grid-stride + warp shuffle: each thread sums many elements in a
 //       register first, then a warp reduces with __shfl_down_sync, with no
 //       shared memory or __syncthreads() inside the warp.
+//   cub  cub::DeviceReduce::Sum from NVIDIA's CCCL, shipped with the CUDA
+//       Toolkit: the library baseline the hand-written versions are
+//       measured against.
 //
 // Every version writes one partial sum per block; the partials are reduced
 // with v3 until one value is left. The result is checked against a CPU sum
 // in double precision.
+#include <cub/device/device_reduce.cuh>
+
 #include "common.cuh"
 
 constexpr int kBlock = 256;
@@ -120,6 +125,25 @@ int main(int argc, char** argv) {
         all_ok &= ok;
         print_row(v.name, ms, n * 4.0 / ms / 1e6, "GB/s", ok);
         if (!ok) std::printf("    got %.3f, expected %.3f (rel err %.2e)\n", got, ref, rel);
+    }
+
+    // Library baseline. CUB first reports how much scratch memory it needs,
+    // which is allocated once outside the timed loop.
+    {
+        size_t temp_bytes = 0;
+        CUDA_CHECK(cub::DeviceReduce::Sum(nullptr, temp_bytes, d_in, d_a, n));
+        void* d_temp = nullptr;
+        CUDA_CHECK(cudaMalloc(&d_temp, temp_bytes));
+        float ms = time_ms([&] {
+            CUDA_CHECK(cub::DeviceReduce::Sum(d_temp, temp_bytes, d_in, d_a, n));
+        });
+        float got = 0.f;
+        CUDA_CHECK(cudaMemcpy(&got, d_a, sizeof(float), cudaMemcpyDeviceToHost));
+        double rel = std::fabs(got - ref) / ref;
+        bool ok = rel < 1e-4;
+        all_ok &= ok;
+        print_row("cub::DeviceReduce::Sum", ms, n * 4.0 / ms / 1e6, "GB/s", ok);
+        CUDA_CHECK(cudaFree(d_temp));
     }
 
     CUDA_CHECK(cudaFree(d_in));
