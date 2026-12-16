@@ -7,6 +7,15 @@ on:
   pull_request:
 
 jobs:
+  host-tests:
+    # Plain C++ parts (CSV I/O, CPU reference filters) run here for real.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: cuda-signal-processing host tests
+        working-directory: cuda-signal-processing
+        run: make test
+
   compile:
     runs-on: ubuntu-latest
     strategy:
